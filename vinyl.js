@@ -1,0 +1,167 @@
+// 入力された音を「レコードで流した音」に変える処理。AudioContext でも OfflineAudioContext でも動く。
+const REV = 60 / (100 / 3); // 33⅓回転の1周 = 1.8秒
+
+function noiseBuffer(ctx, seconds) {
+  const b = ctx.createBuffer(2, Math.round(ctx.sampleRate * seconds), ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = b.getChannelData(c);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return b;
+}
+
+// 1つの「パチッ」を書き込む。末尾を越えた分は先頭に回して、ループの継ぎ目を消す
+function addClick(buf, t, amp, ms, pan) {
+  const sr = buf.sampleRate, L = buf.getChannelData(0), R = buf.getChannelData(1);
+  const start = Math.floor(t * sr), n = Math.ceil(ms / 1000 * sr * 6);
+  const f = 1200 + Math.random() * 3500, sign = Math.random() < .5 ? -1 : 1;
+  for (let i = 0; i < n; i++) {
+    const s = i / sr, v = sign * amp * Math.exp(-s / (ms / 1000)) * Math.cos(2 * Math.PI * f * s);
+    const k = (start + i) % L.length;
+    L[k] += v * (1 - Math.max(0, pan));
+    R[k] += v * (1 + Math.min(0, pan));
+  }
+}
+
+function crackleBuffer(ctx) { // 細かいチリチリ
+  const len = REV * 11, b = ctx.createBuffer(2, Math.round(ctx.sampleRate * len), ctx.sampleRate);
+  for (let i = 0; i < len * 26; i++)
+    addClick(b, Math.random() * len, Math.min(.3, .025 * Math.pow(Math.random() + .001, -.55)), .06 + Math.random() * .25, Math.random() * 1.6 - .8);
+  return b;
+}
+
+function popBuffer(ctx) { // 大きめのプチッ。傷は1周ごとに同じ位置で鳴る
+  const len = REV * 17, b = ctx.createBuffer(2, Math.round(ctx.sampleRate * len), ctx.sampleRate);
+  for (let i = 0; i < len * .9; i++)
+    addClick(b, Math.random() * len, .15 + Math.random() * .35, .3 + Math.random() * .9, Math.random() - .5);
+  for (let r = 4; r < 10; r++) addClick(b, r * REV + .62, .3 - Math.abs(r - 6.5) * .05, .8, -.3);
+  return b;
+}
+
+function saturationCurve(warm) {
+  const k = .3 + warm * 1.5, bias = .12 * warm, n = 4097, c = new Float32Array(n);
+  const t0 = Math.tanh(k * bias), slope = k * (1 - t0 * t0);
+  for (let i = 0; i < n; i++) c[i] = (Math.tanh(k * (i / (n - 1) * 2 - 1 + bias)) - t0) / slope;
+  return c;
+}
+
+function createVinyl(ctx) {
+  const gain = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
+  const filter = (type, f, q = .707, g = 0) => {
+    const n = ctx.createBiquadFilter();
+    n.type = type; n.frequency.value = f; n.Q.value = q; n.gain.value = g;
+    return n;
+  };
+  const chain = (...n) => { n.reduce((a, b) => (a.connect(b), b)); return n[n.length - 1]; };
+  const loop = buffer => {
+    const s = ctx.createBufferSource();
+    s.buffer = buffer; s.loop = true; s.start(0, 0);
+    return s;
+  };
+
+  const input = gain(1);
+  input.channelCount = 2; input.channelCountMode = 'explicit';
+  const out = gain(.8), wet = gain(1), dry = gain(0);
+
+  // 回転ムラ：1周に1回のゆっくりした揺れ（ワウ）と、細かい震え（フラッター）
+  const wobble = ctx.createDelay(.05);
+  wobble.delayTime.value = .012;
+  const lfo = f => { const o = ctx.createOscillator(), g = gain(0); o.frequency.value = f; chain(o, g).connect(wobble.delayTime); o.start(); return g; };
+  const wow = lfo(1 / REV), drift = lfo(.13), flutter = lfo(6.3);
+
+  // 左右の広がりを少し狭め、低音はモノラルに寄せる（実際のカッティングと同じ）
+  const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
+  const mid = gain(.5), side = gain(.5), inv = gain(-1), sideLow = filter('highpass', 150), sideOut = gain(.8), neg = gain(-1);
+  input.connect(wobble).connect(split);
+  split.connect(mid, 0); split.connect(mid, 1);
+  split.connect(side, 0); split.connect(inv, 1); inv.connect(side);
+  chain(side, sideLow, sideOut);
+  mid.connect(merge, 0, 0); mid.connect(merge, 0, 1);
+  sideOut.connect(merge, 0, 0); chain(sideOut, neg).connect(merge, 0, 1);
+
+  const low = filter('lowshelf', 160), body = filter('peaking', 380, .8), presence = filter('peaking', 3200, .8);
+  const shaper = ctx.createWaveShaper(); shaper.oversample = '4x';
+  const hp = filter('highpass', 28), air = filter('highshelf', 7000), lp = filter('lowpass', 15000, .6);
+  chain(merge, low, body, presence, gain(.8), shaper, hp, air, lp, wet, out);
+  chain(input, dry, out);
+
+  // 盤と針のノイズ。針が下りている間だけ鳴る
+  const surface = gain(0);
+  const ticks = gain(0), pops = gain(0), hiss = gain(0), rumble = gain(0);
+  chain(loop(crackleBuffer(ctx)), ticks, surface);
+  chain(loop(popBuffer(ctx)), pops, surface);
+  chain(loop(noiseBuffer(ctx, 7.3)), filter('highpass', 400), filter('lowpass', 6500), hiss, surface);
+  chain(loop(noiseBuffer(ctx, 9.1)), filter('lowpass', 48), rumble, surface);
+  chain(surface, wet);
+
+  const to = (param, v, t = .04) => param.setTargetAtTime(v, ctx.currentTime, t);
+  let lastWarm = -1;
+
+  return {
+    input, output: out,
+    // 値はすべて 0〜100
+    set({ crackle, hiss: h, wow: w, dull, warm }) {
+      const c = crackle / 100, n = h / 100, x = w / 100, d = dull / 100, m = warm / 100;
+      to(ticks.gain, Math.pow(c, 1.3) * 1.5);
+      to(pops.gain, Math.pow(c, 2.4) * 1.2);
+      to(hiss.gain, Math.pow(n, 1.5) * .035);
+      to(rumble.gain, Math.pow(n, 1.5) * .35);
+      to(wow.gain, x * x * .0022); // 最大で約±0.8%の音程の揺れ
+      to(drift.gain, x * x * .003);
+      to(flutter.gain, x * x * .00003);
+      to(low.gain, m * 4.5); to(body.gain, m * 1.5); to(presence.gain, -d * 2.5);
+      to(air.gain, -1 - d * 8);
+      to(lp.frequency, 17000 * Math.pow(.29, d));
+      to(hp.frequency, 28 + 110 * Math.pow(d, 5));
+      if (m !== lastWarm) { shaper.curve = saturationCurve(m); lastWarm = m; }
+    },
+    needle(down) { to(surface.gain, down ? 1 : 0, down ? .02 : .05); },
+    bypass(on) { to(wet.gain, on ? 0 : 1, .015); to(dry.gain, on ? .8 : 0, .015); },
+    thunk() { // 針が盤に触れる「ボッ」
+      const o = ctx.createOscillator(), g = gain(0), t = ctx.currentTime;
+      o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(38, t + .12);
+      g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.3, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + .22);
+      chain(o, g, wet); o.start(t); o.stop(t + .25);
+    }
+  };
+}
+
+// 試し聴き用の短い曲をその場で合成して WAV にする（外部の音源は使わない）
+async function renderDemo() {
+  const sr = 44100, beat = 60 / 80, len = beat * 32, ctx = new OfflineAudioContext(2, Math.round(sr * len), sr);
+  const master = ctx.createGain(); master.gain.value = .5; master.connect(ctx.destination);
+  const hz = m => 440 * Math.pow(2, (m - 69) / 12);
+  const note = (m, at, dur, vol, pan = 0, bright = 1) => {
+    const p = ctx.createStereoPanner(); p.pan.value = pan; p.connect(master);
+    [[1, 1, 1], [2, .28, .6], [4, .1 * bright, .25], [7, .05 * bright, .12]].forEach(([r, a, d]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = at * beat;
+      o.frequency.value = hz(m) * r;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * a, t + .006);
+      g.gain.exponentialRampToValueAtTime(.0001, t + dur * beat * d + .05);
+      o.connect(g).connect(p); o.start(t); o.stop(Math.min(len, t + dur * beat + .1));
+    });
+  };
+  const chords = [[53, 57, 60, 64], [52, 55, 59, 62], [50, 53, 57, 60], [48, 52, 55, 59], [53, 57, 60, 64], [52, 56, 59, 62], [57, 60, 64, 67], [55, 59, 62, 65]];
+  const bass = [41, 40, 38, 36, 41, 40, 45, 43];
+  const tune = [[0, 76, 1.5], [1.5, 79, .5], [2, 77, 2], [4.5, 74, .5], [5, 76, 1], [6, 71, 2], [8, 72, 1.5], [9.5, 74, .5], [10, 69, 2], [12.5, 71, .5], [13, 72, 1], [14, 67, 2],
+    [16, 76, 1], [17, 79, 1], [18, 84, 2], [20, 83, 1.5], [21.5, 80, .5], [22, 76, 2], [24, 81, 1.5], [25.5, 79, .5], [26, 76, 2], [28, 74, 1], [29, 71, 1], [30, 67, 2]];
+  chords.forEach((c, i) => {
+    c.forEach((m, k) => { note(m, i * 4 + k * .03, 3.4, .13, -.35); note(m, i * 4 + 2.5, 1.2, .08, -.35); });
+    note(bass[i], i * 4, 2.2, .34, 0, 0); note(bass[i] + 7, i * 4 + 2.5, 1.2, .24, 0, 0);
+  });
+  tune.forEach(([t, m, d]) => note(m, t, d + .6, .2, .3));
+  const nb = noiseBuffer(ctx, .3);
+  for (let i = 0; i < 64; i++) {
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), t = (i / 2 + (i % 2 ? .08 : 0)) * beat;
+    s.buffer = nb; f.type = 'highpass'; f.frequency.value = 7000;
+    g.gain.setValueAtTime(i % 4 === 2 ? .12 : .05, t); g.gain.exponentialRampToValueAtTime(.0001, t + (i % 4 === 2 ? .16 : .06));
+    s.connect(f).connect(g).connect(master); s.start(t);
+  }
+  const b = await ctx.startRendering(), n = b.length, v = new DataView(new ArrayBuffer(44 + n * 4));
+  const str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 4, true);
+  const L = b.getChannelData(0), R = b.getChannelData(1), peak = [L, R].reduce((p, d) => d.reduce((m, x) => Math.max(m, Math.abs(x)), p), 0), q = x => x / peak * .8 * 32767;
+  for (let i = 0; i < n; i++) { v.setInt16(44 + i * 4, q(L[i]), true); v.setInt16(46 + i * 4, q(R[i]), true); }
+  return new Blob([v], { type: 'audio/wav' });
+}

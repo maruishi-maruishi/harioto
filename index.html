@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>針音</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="音楽ファイルや音楽サイトの曲を、レコードで流したような音にして聴けるサイト。">
+<meta name="theme-color" content="#e4573d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%23161413'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23f3c530'/%3E%3Ccircle cx='16' cy='16' r='1.5' fill='%23161413'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="jacket">
+  <header class="obi">
+    <h1>針音</h1>
+    <p>どんな曲も、レコードで流したような音に。</p>
+  </header>
+
+  <div class="deck" id="deck">
+    <svg viewBox="0 0 600 450" role="img" aria-label="レコードプレーヤー">
+      <defs>
+        <linearGradient id="metal" x1="0" x2="1"><stop offset="0" stop-color="#fafaf8"/><stop offset="1" stop-color="#9c9c98"/></linearGradient>
+        <linearGradient id="top" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ecebe6"/><stop offset="1" stop-color="#d2d1cb"/></linearGradient>
+        <clipPath id="disc"><circle cx="235" cy="220" r="186"/></clipPath>
+      </defs>
+      <rect x="14" y="26" width="580" height="418" rx="14" fill="#a93420"/>
+      <rect x="6" y="8" width="580" height="424" rx="14" fill="#b5b4ae"/>
+      <rect x="6" y="8" width="580" height="412" rx="14" fill="url(#top)"/>
+      <circle cx="241" cy="228" r="196" fill="#b3b2ab"/>
+      <circle cx="235" cy="220" r="196" fill="url(#metal)"/>
+      <g class="record">
+        <circle cx="235" cy="220" r="186" fill="#161413"/>
+        <g fill="none" stroke="#2f2c2a" id="grooves"></g>
+        <path d="M235 220 L228 34 A186 186 0 0 1 242 34Z" fill="#3a3633" opacity=".55"/>
+        <circle cx="235" cy="220" r="62" fill="#f3c530"/>
+        <path d="M173 220a62 62 0 0 0 124 0Z" fill="#e4573d"/>
+        <circle cx="235" cy="220" r="52" fill="none" stroke="#161413" stroke-width="1.5"/>
+        <text x="235" y="203" text-anchor="middle" class="lbl" font-size="24">針音</text>
+        <text x="235" y="250" text-anchor="middle" class="lbl" font-size="13">33⅓</text>
+      </g>
+      <g clip-path="url(#disc)" fill="#fff" opacity=".09"><path d="M235 220 40 60 110-10Z"/><path d="M235 220 430 380 360 450Z"/></g>
+      <circle cx="235" cy="220" r="5" fill="url(#metal)"/>
+      <circle cx="509" cy="97" r="40" fill="#b3b2ab"/><circle cx="505" cy="90" r="40" fill="url(#metal)"/>
+      <rect x="490" y="296" width="30" height="16" rx="4" fill="#8b8a85"/>
+      <g class="arm" id="arm">
+        <rect x="491" y="28" width="28" height="36" rx="5" fill="#2a2725"/><rect x="495" y="28" width="6" height="36" fill="#55504c"/>
+        <path d="M505 60V318" stroke="#77756f" stroke-width="11" stroke-linecap="round"/><path d="M503 60V318" stroke="#f4f4f0" stroke-width="5" stroke-linecap="round"/>
+        <path d="M494 312h22l-3 46h-16Z" fill="#2a2725"/><path d="M494 312h7l-1 46h-3Z" fill="#55504c"/>
+        <circle cx="505" cy="90" r="17" fill="#2a2725"/><circle cx="502" cy="87" r="8" fill="#6b6661"/>
+      </g>
+      <circle cx="541" cy="388" r="13" fill="#b3b2ab"/><circle cx="539" cy="385" r="13" fill="#2a2725"/><circle class="lamp" cx="505" cy="386" r="5"/>
+    </svg>
+    <div class="now">
+      <p id="title" aria-live="polite">まだ何も載っていません</p>
+      <div class="transport">
+        <button id="play" class="main" disabled>針を下ろす</button>
+        <button id="next" hidden>次の曲</button>
+        <button id="eject" hidden>共有をやめる</button>
+        <label class="seek" id="seekbox" hidden><span class="vh">再生位置</span><input type="range" id="seek" min="0" max="1000" value="0"><output id="time">0:00 / 0:00</output></label>
+      </div>
+      <p id="msg" role="status"></p>
+    </div>
+  </div>
+
+  <section class="load" aria-label="曲を選ぶ">
+    <h2>ファイルから</h2>
+    <label class="drop" for="file"><b>音楽ファイルを選ぶ</b><span>ここに落としてもOK。MP3・M4A・WAV・FLACなど</span></label>
+    <input type="file" id="file" class="vh" accept="audio/*,video/mp4,video/webm,.flac,.m4a,.ogg,.opus" multiple>
+
+    <h2>リンクから</h2>
+    <form id="linkform">
+      <label class="vh" for="url">曲のリンク</label>
+      <input id="url" type="text" inputmode="url" autocomplete="off" placeholder="YouTubeやSoundCloudなどのURL">
+      <button>載せる</button>
+    </form>
+    <div id="capture" hidden>
+      <p id="capnote"></p>
+      <ol id="capsteps">
+        <li><a id="open" target="_blank" rel="noopener noreferrer">曲のページを別タブで開く</a></li>
+        <li><button id="share" type="button">そのタブの音をつなぐ</button><span>出てくる画面で曲のタブを選び、「タブの音声も共有」をオンにします。</span></li>
+      </ol>
+    </div>
+    <button id="demo" class="plain" type="button">手元に曲がなければ、試し聴き用の曲をかける</button>
+  </section>
+</main>
+
+<section class="tone">
+  <div class="tonehead">
+    <h2>盤の状態</h2>
+    <div class="presets" id="presets" role="group" aria-label="盤の状態"></div>
+    <button id="ab" aria-pressed="false">原音と聴き比べる</button>
+  </div>
+  <div class="sliders" id="sliders"></div>
+</section>
+
+<section class="notes">
+  <div><h2>音楽サイトの曲</h2><p>音楽サイトは、ほかのサイトが音を直接加工することを許していません。そこで、曲を再生しているタブの音をブラウザの共有機能で受け取り、レコードの音にして流します。元のタブの音は自動で消えます。</p></div>
+  <div><h2>使える環境</h2><p>ファイルはスマホでもパソコンでも使えます。音楽サイトのリンクは、パソコンのChromeかEdgeが必要です。音源ファイルへの直接リンクは、置いてあるサーバーが許可していればそのまま流れます。</p></div>
+  <div><h2>音の行き先</h2><p>加工はすべてブラウザの中で行います。曲も共有したタブの音も、どこにも送信や保存はしません。</p></div>
+</section>
+<script src="vinyl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
