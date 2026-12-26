@@ -1,14 +1,14 @@
 {
 const $ = id => document.getElementById(id);
 const PRESETS = {
-  'すっきり': { warm: 30, dull: 25, wow: 18, room: 12, crackle: 0, hiss: 0 },
-  '真空管の温かさ': { warm: 62, dull: 45, wow: 36, room: 32, crackle: 10, hiss: 8 },
-  '古い喫茶店': { warm: 88, dull: 82, wow: 62, room: 62, crackle: 28, hiss: 24 }
+  'すっきり': { warm: 35, dull: 22, wow: 24, room: 6, crackle: 0, hiss: 0 },
+  '真空管の温かさ': { warm: 68, dull: 45, wow: 42, room: 16, crackle: 16, hiss: 14 },
+  '古い喫茶店': { warm: 90, dull: 78, wow: 62, room: 45, crackle: 32, hiss: 28 }
 };
 const SLIDERS = [
   ['warm', '真空管の温かみ', '低音がふくらみ、音に厚みと軽いひずみが出る'],
-  ['dull', '高音の丸さ', '刺さる音の角が取れ、やわらかくなる'],
-  ['wow', '回転の揺れ', '音程がゆっくり揺れる'],
+  ['dull', '針のにじみ', '鋭い高音がにじんで、やわらかくなる'],
+  ['wow', '回転の揺れ', '盤が1周するごとに音程が揺れる'],
   ['room', 'スピーカーの響き', '部屋でスピーカーを鳴らしているように聴こえる'],
   ['crackle', 'パチパチ', 'ほこりや傷の音。0で消える'],
   ['hiss', '盤のざらつき', 'サーッという音。0で消える'],
@@ -16,7 +16,7 @@ const SLIDERS = [
 ];
 const settings = { ...PRESETS['真空管の温かさ'], volume: 80 };
 try {
-  const saved = JSON.parse(localStorage.getItem('harioto-2') || '{}');
+  const saved = JSON.parse(localStorage.getItem('harioto-3') || '{}');
   for (const k in settings) if (saved[k] >= 0 && saved[k] <= 100) settings[k] = +saved[k];
 } catch {}
 
@@ -48,7 +48,8 @@ function apply() {
 // ---- 表示 ----
 const say = t => { $('msg').textContent = t; };
 const mmss = s => isFinite(s) ? Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0') : '--:--';
-const isPlaying = () => stream ? tabOn : index >= 0 && !audio.paused && !audio.error;
+let brakeTimer = 0;
+const isPlaying = () => brakeTimer ? false : stream ? tabOn : index >= 0 && !audio.paused && !audio.error;
 let wasPlaying = false;
 function refresh() {
   const on = isPlaying(), known = isFinite(audio.duration) && audio.duration > 0;
@@ -69,6 +70,7 @@ function refresh() {
 
 // ---- ファイルと直接リンク ----
 async function playAt(i) {
+  endBrake();
   stopShare();
   index = i;
   const item = queue[i];
@@ -183,6 +185,7 @@ function setTab(on) {
 }
 function stopShare() {
   if (!stream) return;
+  endBrake();
   const s = stream;
   stream = null; tabOn = false;
   tabSource.disconnect();
@@ -193,13 +196,27 @@ function stopShare() {
 $('eject').onclick = () => { stopShare(); say('共有をやめました。元のタブの音が戻ります。'); };
 
 // ---- 操作 ----
+const BRAKE = .9;
+function endBrake() {
+  if (!brakeTimer) return;
+  clearTimeout(brakeTimer); brakeTimer = 0;
+  vinyl.release();
+}
+function brake(stop) { // 音程を落としながら止め、止まりきってから曲を止める
+  if ($('ab').getAttribute('aria-pressed') === 'true') return stop();
+  vinyl.brake(BRAKE);
+  brakeTimer = setTimeout(() => { stop(); brakeTimer = setTimeout(() => { endBrake(); refresh(); }, 250); }, BRAKE * 1000);
+  refresh();
+}
 $('play').onclick = () => {
   engine();
   if (stream) {
-    setTab(!tabOn);
-    say(tabOn ? '' : '音だけ止めています。曲は元のタブで進んでいます。');
-  } else if (audio.paused) { say(''); audio.play().catch(() => say('再生できませんでした。')); }
-  else audio.pause();
+    if (brakeTimer) { endBrake(); setTab(true); return say(''); }
+    if (tabOn) brake(() => setTab(false)); else setTab(true);
+    say(isPlaying() ? '' : '音だけ止めています。曲は元のタブで進んでいます。');
+  } else if (brakeTimer) { endBrake(); audio.play().catch(() => {}); refresh(); }
+  else if (audio.paused) { say(''); audio.play().catch(() => say('再生できませんでした。')); }
+  else brake(() => { audio.pause(); if (audio.currentTime > BRAKE / 2) audio.currentTime -= BRAKE / 2; });
 };
 $('next').onclick = () => playAt(index + 1);
 $('seek').oninput = e => { if (isFinite(audio.duration)) audio.currentTime = e.target.value / 1000 * audio.duration; };
@@ -216,7 +233,7 @@ $('presets').innerHTML = Object.keys(PRESETS).map(n => `<button data-p="${n}">${
 function sync() {
   for (const [k] of SLIDERS) { $('s-' + k).value = settings[k]; $('o-' + k).textContent = settings[k]; }
   for (const b of $('presets').children) b.setAttribute('aria-pressed', Object.entries(PRESETS[b.dataset.p]).every(([k, v]) => settings[k] === v));
-  try { localStorage.setItem('harioto-2', JSON.stringify(settings)); } catch {}
+  try { localStorage.setItem('harioto-3', JSON.stringify(settings)); } catch {}
   apply();
 }
 for (const [k] of SLIDERS) $('s-' + k).oninput = e => { settings[k] = +e.target.value; sync(); };
