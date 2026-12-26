@@ -145,7 +145,11 @@ $('linkform').onsubmit = async e => {
   $('capture').hidden = false;
 };
 
-$('share').onclick = async () => {
+if (!canShare) {
+  $('sharetab').disabled = true;
+  $('tabnote').textContent = 'タブの音をつなぐには、パソコンのChromeかEdgeが必要です。';
+}
+$('share').onclick = $('sharetab').onclick = async () => {
   engine(); say('');
   let s;
   const opts = {

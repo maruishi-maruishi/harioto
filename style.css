@@ -40,6 +40,7 @@ button:disabled{opacity:.45;cursor:default}
 form{display:flex;gap:8px}
 #url{flex:1;min-height:44px;padding:8px 12px;border:2px solid var(--ink);border-radius:6px;background:var(--white)}
 form button{flex:none}
+#tabnote{font-size:14px}
 #capture{background:var(--white);border-radius:6px;padding:16px}
 #capture ol{padding-left:1.4em;margin-top:10px;display:grid;gap:12px}
 #capture li span{display:block;font-size:14px;margin-top:6px}
@@ -49,7 +50,7 @@ form button{flex:none}
 .tone{color:var(--white);padding:clamp(28px,4vw,56px) max(5vw,16px)}
 .tonehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-bottom:28px}
 .tone h2{font-size:24px}
-.presets{display:flex;flex-wrap:wrap;gap:8px;flex:1}
+.presets{display:flex;flex-wrap:wrap;gap:8px;flex:1 1 420px}.presets button{flex:none}
 .tone button{background:none;color:var(--white);border-color:var(--white)}
 .tone button:hover,.tone button[aria-pressed=true]{background:var(--yellow);border-color:var(--yellow);color:var(--ink)}
 .sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:22px 48px}
