@@ -38,16 +38,51 @@ function popBuffer(ctx) { // 大きめのプチッ。傷は1周ごとに同じ�
   return b;
 }
 
-function saturationCurve(warm) {
-  const k = .3 + warm * 1.5, bias = .12 * warm, n = 4097, c = new Float32Array(n);
+// 真空管のような左右非対称のひずみ。入力 ±2 までを受ける
+function tubeCurve(warm) {
+  const k = .4 + warm * 2.3, bias = .2 * warm, n = 8193, c = new Float32Array(n);
   const t0 = Math.tanh(k * bias), slope = k * (1 - t0 * t0);
-  for (let i = 0; i < n; i++) c[i] = (Math.tanh(k * (i / (n - 1) * 2 - 1 + bias)) - t0) / slope;
+  for (let i = 0; i < n; i++) c[i] = (Math.tanh(k * ((i / (n - 1) * 2 - 1) * 2 + bias)) - t0) / slope;
   return c;
+}
+// 針が追いきれない鋭い高音を丸める
+function traceCurve(d) {
+  const k = .5 + d * 9, n = 4097, c = new Float32Array(n);
+  for (let i = 0; i < n; i++) c[i] = Math.tanh(k * (i / (n - 1) * 2 - 1)) / k;
+  return c;
+}
+// 最後の安全弁。0.75 までは素通しで、そこから上をなだらかに抑える
+function ceilingCurve() {
+  const n = 8193, c = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1) * 2 - 1) * 4, a = Math.abs(x);
+    c[i] = a < .75 ? x : Math.sign(x) * (.75 + .22 * Math.tanh((a - .75) / .22));
+  }
+  return c;
+}
+// 木箱のスピーカーを小さな部屋で鳴らしたときの響き
+function roomBuffer(ctx) {
+  const sr = ctx.sampleRate, n = Math.round(sr * .55), b = ctx.createBuffer(2, n, sr);
+  const taps = [[.0043, .5], [.0079, .42], [.0117, -.34], [.0171, .3], [.0236, -.24], [.0312, .2]];
+  for (let c = 0; c < 2; c++) {
+    const d = b.getChannelData(c);
+    let y = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      y += (.32 - .22 * Math.min(1, t / .3)) * ((Math.random() * 2 - 1) - y); // 後ろほど暗くなる
+      d[i] = t > .006 ? y * .16 * Math.exp(-t / .1) : 0;
+    }
+    for (const [t, a] of taps) { // 左右で少しずらす
+      const at = Math.round(t * (c ? 1.13 : 1) * sr);
+      for (let k = 0; k < 24; k++) d[at + k] += a * .25 * Math.exp(-k / 5);
+    }
+  }
+  return b;
 }
 
 function createVinyl(ctx) {
   const gain = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
-  const filter = (type, f, q = .707, g = 0) => {
+  const filter = (type, f, q = -3.01, g = 0) => {
     const n = ctx.createBiquadFilter();
     n.type = type; n.frequency.value = f; n.Q.value = q; n.gain.value = g;
     return n;
@@ -79,10 +114,28 @@ function createVinyl(ctx) {
   mid.connect(merge, 0, 0); mid.connect(merge, 0, 1);
   sideOut.connect(merge, 0, 0); chain(sideOut, neg).connect(merge, 0, 1);
 
-  const low = filter('lowshelf', 160), body = filter('peaking', 380, .8), presence = filter('peaking', 3200, .8);
-  const shaper = ctx.createWaveShaper(); shaper.oversample = '4x';
-  const hp = filter('highpass', 28), air = filter('highshelf', 7000), lp = filter('lowpass', 15000, .6);
-  chain(merge, low, body, presence, gain(.8), shaper, hp, air, lp, wet, out);
+  // アンプ：音量差をなだらかにまとめ、低音を持ち上げてから真空管に通す
+  const glue = ctx.createDynamicsCompressor();
+  glue.attack.value = .02; glue.release.value = .22; glue.knee.value = 18;
+  const low = filter('lowshelf', 140), body = filter('peaking', 330, .7);
+  const tube = ctx.createWaveShaper(); tube.oversample = '4x';
+  const hp = filter('highpass', 28);
+  chain(merge, glue, low, body, gain(.5), tube, hp);
+
+  // 針：高音だけを分けて、鋭い音ほど強く丸める
+  const trace = ctx.createWaveShaper(); trace.oversample = '4x';
+  const joined = gain(1);
+  chain(hp, filter('lowpass', 3000), filter('lowpass', 3000), joined);
+  chain(hp, filter('highpass', 3000), filter('highpass', 3000), trace, joined);
+
+  // スピーカー：耳に刺さる帯域を引っ込め、上を自然に落とす
+  const bottom = filter('lowshelf', 180), presence = filter('peaking', 3400, .7), air = filter('highshelf', 6500), lp = filter('lowpass', 15000);
+  const makeup = gain(1), room = ctx.createConvolver(), direct = gain(1), roomGain = gain(0);
+  room.buffer = roomBuffer(ctx);
+  chain(joined, bottom, presence, air, lp, makeup, direct, wet);
+  chain(makeup, filter('highpass', 170), room, roomGain, wet);
+  const ceiling = ctx.createWaveShaper(); ceiling.curve = ceilingCurve();
+  chain(wet, gain(.25), ceiling, out);
   chain(input, dry, out);
 
   // 盤と針のノイズ。針が下りている間だけ鳴る
@@ -95,28 +148,30 @@ function createVinyl(ctx) {
   chain(surface, wet);
 
   const to = (param, v, t = .04) => param.setTargetAtTime(v, ctx.currentTime, t);
-  let lastWarm = -1;
+  let lastWarm = -1, lastDull = -1;
 
   return {
     input, output: out,
     // 値はすべて 0〜100
-    set({ crackle, hiss: h, wow: w, dull, warm }) {
-      const c = crackle / 100, n = h / 100, x = w / 100, d = dull / 100, m = warm / 100;
+    set({ crackle, hiss: h, wow: w, dull, warm, room: r }) {
+      const c = crackle / 100, n = h / 100, x = Math.pow(w / 100, 1.5), d = dull / 100, m = warm / 100, a = r / 100;
       to(ticks.gain, Math.pow(c, 1.3) * 1.5);
       to(pops.gain, Math.pow(c, 2.4) * 1.2);
       to(hiss.gain, Math.pow(n, 1.5) * .035);
       to(rumble.gain, Math.pow(n, 1.5) * .35);
-      to(wow.gain, x * x * .0022); // 最大で約±0.8%の音程の揺れ
-      to(drift.gain, x * x * .003);
-      to(flutter.gain, x * x * .00003);
-      to(low.gain, m * 4.5); to(body.gain, m * 1.5); to(presence.gain, -d * 2.5);
-      to(air.gain, -1 - d * 8);
-      to(lp.frequency, 17000 * Math.pow(.29, d));
-      to(hp.frequency, 28 + 110 * Math.pow(d, 5));
-      if (m !== lastWarm) { shaper.curve = saturationCurve(m); lastWarm = m; }
+      to(wow.gain, x * .0024); to(drift.gain, x * .0045); to(flutter.gain, x * .00004);
+      to(glue.threshold, -8 - m * 20); to(glue.ratio, 1.2 + m * 2.4);
+      to(low.gain, m * 6); to(body.gain, m * 3);
+      to(bottom.gain, m * 4); to(presence.gain, -d * 5); to(air.gain, -d * 9);
+      to(lp.frequency, 18000 * Math.pow(.28, d));
+      to(hp.frequency, 28 + 130 * Math.pow(d, 6));
+      to(roomGain.gain, a * 1.1); to(direct.gain, 1 - a * .35);
+      to(makeup.gain, 1);
+      if (m !== lastWarm) { tube.curve = tubeCurve(m); lastWarm = m; }
+      if (d !== lastDull) { trace.curve = traceCurve(d); lastDull = d; }
     },
     needle(down) { to(surface.gain, down ? 1 : 0, down ? .02 : .05); },
-    bypass(on) { to(wet.gain, on ? 0 : 1, .015); to(dry.gain, on ? .8 : 0, .015); },
+    bypass(on) { to(wet.gain, on ? 0 : 1, .015); to(dry.gain, on ? 1 : 0, .015); },
     thunk() { // 針が盤に触れる「ボッ」
       const o = ctx.createOscillator(), g = gain(0), t = ctx.currentTime;
       o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(38, t + .12);

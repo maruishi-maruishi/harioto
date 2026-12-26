@@ -1,21 +1,22 @@
 {
 const $ = id => document.getElementById(id);
 const PRESETS = {
-  '新品の盤': { crackle: 16, hiss: 18, wow: 18, dull: 18, warm: 35 },
-  'よく聴いた盤': { crackle: 45, hiss: 40, wow: 38, dull: 45, warm: 50 },
-  '古い盤': { crackle: 85, hiss: 75, wow: 72, dull: 85, warm: 80 }
+  'すっきり': { warm: 30, dull: 25, wow: 18, room: 12, crackle: 0, hiss: 0 },
+  '真空管の温かさ': { warm: 62, dull: 45, wow: 36, room: 32, crackle: 10, hiss: 8 },
+  '古い喫茶店': { warm: 88, dull: 82, wow: 62, room: 62, crackle: 28, hiss: 24 }
 };
 const SLIDERS = [
-  ['crackle', 'パチパチ', 'ほこりや傷を針が拾う音'],
-  ['hiss', '盤のざらつき', 'サーッという音とモーターの低い響き'],
+  ['warm', '真空管の温かみ', '低音がふくらみ、音に厚みと軽いひずみが出る'],
+  ['dull', '高音の丸さ', '刺さる音の角が取れ、やわらかくなる'],
   ['wow', '回転の揺れ', '音程がゆっくり揺れる'],
-  ['dull', '高音の丸さ', '高い音がやわらかくなる'],
-  ['warm', '温かみ', '低音のふくらみと軽いひずみ'],
+  ['room', 'スピーカーの響き', '部屋でスピーカーを鳴らしているように聴こえる'],
+  ['crackle', 'パチパチ', 'ほこりや傷の音。0で消える'],
+  ['hiss', '盤のざらつき', 'サーッという音。0で消える'],
   ['volume', '音量', '']
 ];
-const settings = { ...PRESETS['よく聴いた盤'], volume: 80 };
+const settings = { ...PRESETS['真空管の温かさ'], volume: 80 };
 try {
-  const saved = JSON.parse(localStorage.getItem('harioto') || '{}');
+  const saved = JSON.parse(localStorage.getItem('harioto-2') || '{}');
   for (const k in settings) if (saved[k] >= 0 && saved[k] <= 100) settings[k] = +saved[k];
 } catch {}
 
@@ -215,7 +216,7 @@ $('presets').innerHTML = Object.keys(PRESETS).map(n => `<button data-p="${n}">${
 function sync() {
   for (const [k] of SLIDERS) { $('s-' + k).value = settings[k]; $('o-' + k).textContent = settings[k]; }
   for (const b of $('presets').children) b.setAttribute('aria-pressed', Object.entries(PRESETS[b.dataset.p]).every(([k, v]) => settings[k] === v));
-  try { localStorage.setItem('harioto', JSON.stringify(settings)); } catch {}
+  try { localStorage.setItem('harioto-2', JSON.stringify(settings)); } catch {}
   apply();
 }
 for (const [k] of SLIDERS) $('s-' + k).oninput = e => { settings[k] = +e.target.value; sync(); };
