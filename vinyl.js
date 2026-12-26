@@ -157,7 +157,22 @@ function createVinyl(ctx) {
   // 回転を止めたとき、音程が落ちながら止まる
   const spin = ctx.createDelay(1), hush = gain(1);
   spin.delayTime.value = 0;
-  input.connect(spin).connect(hush).connect(wobble).connect(split);
+  // 昔の録音：レコードにする前の、マイクと録音機の段階。古いほど帯域が狭く、詰まった音になる
+  const studio = ctx.createConvolver(), studioGain = gain(0), micIn = gain(1);
+  studio.buffer = roomBuffer(ctx);
+  const micLow = filter('highpass', 10), micLow2 = filter('highpass', 10);
+  const micBody = filter('peaking', 750, .9), micHonk = filter('peaking', 2100, 1.6);
+  const limiter = ctx.createDynamicsCompressor(), recorder = ctx.createWaveShaper();
+  limiter.attack.value = .008; limiter.release.value = .3; limiter.knee.value = 6;
+  limiter.ratio.value = 1; limiter.threshold.value = 0;
+  recorder.oversample = '4x';
+  const recTop = filter('lowpass', 21000), recTop2 = filter('lowpass', 21000), recOut = gain(1);
+  chain(input, micIn, micLow, micLow2, micBody, micHonk, limiter, gain(.5), recorder, recTop, recTop2, recOut, spin);
+  chain(input, studio, studioGain, micLow);
+  // 録音に残ったテープや機材のノイズ。曲と同じように録音の中に入っている
+  const tapeNoise = gain(0), tapeGate = gain(0);
+  chain(loop(noiseBuffer(ctx, 8.3)), filter('highpass', 300), tapeNoise, tapeGate, recTop);
+  spin.connect(hush).connect(wobble).connect(split);
   split.connect(mid, 0); split.connect(mid, 1);
   split.connect(side, 0); split.connect(inv, 1); inv.connect(side);
   chain(side, sideLow, sideHigh, sideOut);
@@ -213,12 +228,12 @@ function createVinyl(ctx) {
   chain(surface, pickup);
 
   const to = (param, v, t = .04) => param.setTargetAtTime(v, ctx.currentTime, t);
-  let lastWarm = -1, lastDull = -1, lastAmp = -1;
+  let lastWarm = -1, lastDull = -1, lastAmp = -1, lastAge = -1;
 
   return {
     input, output: out,
     // 値はすべて 0〜100
-    set({ crackle, hiss: h, wow: w, dull, warm, room: r, amp = 0 }) {
+    set({ crackle, hiss: h, wow: w, dull, warm, room: r, amp = 0, age = 0 }) {
       const c = crackle / 100, n = h / 100, x = Math.pow(w / 100, 1.5), d = dull / 100, m = warm / 100, a = r / 100;
       to(ticks.gain, Math.pow(c, 1.3) * 1.5);
       to(pops.gain, Math.pow(c, 1.2) * 2);
@@ -231,12 +246,20 @@ function createVinyl(ctx) {
       to(lp.frequency, 19000 * Math.pow(.33, d));
       to(hp.frequency, 28 + 130 * Math.pow(d, 6));
       to(roomGain.gain, a * 1.1); to(direct.gain, 1 - a * .35);
-      const p = amp / 100;
+      const p = amp / 100, y = age / 100;
+      to(studioGain.gain, y * .55); to(micIn.gain, 1 - y * .25);
+      to(micLow.frequency, 10 * Math.pow(25, y ** .6)); to(micLow2.frequency, 10 * Math.pow(18, y ** .6));
+      to(micBody.gain, y * 3); to(micHonk.gain, y * 6);
+      to(limiter.threshold, -26 * y); to(limiter.ratio, 1 + y * 5);
+      to(recTop.frequency, 21000 * Math.pow(.16, y ** .8)); to(recTop2.frequency, 21000 * Math.pow(.2, y ** .8));
+      to(tapeNoise.gain, y * y * .006);
+      to(recOut.gain, 1 + y * y * .3);
+      if (y !== lastAge) { recorder.curve = y ? tubeCurve(y * .85) : new Float32Array([-2, 0, 2]); lastAge = y; }
       to(cabinetGain.gain, .15 * m + .3 * a + 1.1 * p);
       to(thin.frequency, 10 * Math.pow(32, p ** .35)); to(thin2.frequency, 10 * Math.pow(26, p ** .35));
       to(drive.gain, 1 + p * 3);
       to(box.gain, p * 4); to(honk.gain, p * 3.5); to(cone.frequency, 20000 * Math.pow(.19, p ** .7));
-      to(sideOut.gain, .68 * (1 - p)); // 小さなスピーカー1つに近づく
+      to(sideOut.gain, .68 * (1 - p) * Math.max(0, 1 - y * 1.8)); // 小さなスピーカー1つに近づく
       to(makeup.gain, Math.pow(10, -(p ** .5) * 5.5 / 20)); // ほかの設定と音量をそろえる
       if (p !== lastAmp) { cheap.curve = cheapCurve(p); lastAmp = p; }
       if (m !== lastWarm) { tube.curve = tubeCurve(m); lastWarm = m; }
@@ -244,7 +267,7 @@ function createVinyl(ctx) {
     },
     // 盤の内側ほど溝の速度が落ち、高音がにじみやすくなる（0 = 外周、1 = 内周）
     progress(p) { to(traceIn.gain, .25 * (.8 + p * .7), .5); to(traceOut.gain, 4 / (.8 + p * .7), .5); },
-    needle(down) { to(surface.gain, down ? 1 : 0, down ? .02 : .05); },
+    needle(down) { to(tapeGate.gain, down ? 1 : 0, .05); to(surface.gain, down ? 1 : 0, down ? .02 : .05); },
     bypass(on) { to(wet.gain, on ? 0 : 1, .015); to(dry.gain, on ? 1 : 0, .015); },
     brake(seconds) { // 遅れを少しずつ増やすと、再生速度が 1 から 0 へ落ちるのと同じ音になる
       const c = new Float32Array(64);

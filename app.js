@@ -7,6 +7,7 @@ const PRESETS = {
   '安いプレーヤー': { warm: 45, dull: 35, wow: 48, room: 10, crackle: 16, hiss: 12, amp: 65 }
 };
 const SLIDERS = [
+  ['age', '録音の古さ', 'レコードにする前の、曲の録音そのものを古くする。0で切れる'],
   ['warm', '真空管の温かみ', '低音がふくらみ、音に厚みと軽いひずみが出る'],
   ['amp', '安いアンプ', '低音が抜け、小さなスピーカーが割れ気味に鳴る。0で切れる'],
   ['dull', '針のにじみ', '鋭い高音がにじんで、やわらかくなる'],
@@ -16,7 +17,8 @@ const SLIDERS = [
   ['hiss', '盤のざらつき', '強弱のあるサーッという音。0で消える'],
   ['volume', '音量', '']
 ];
-const settings = { ...PRESETS['真空管の温かさ'], volume: 80 };
+const settings = { ...PRESETS['真空管の温かさ'], age: 0, volume: 80 }; // age と volume は「音の質感」を選び直しても変わらない
+const era = v => v + (v === 0 ? '（今の録音）' : v <= 25 ? '（1970年代風）' : v <= 50 ? '（1950年代風）' : v <= 78 ? '（1930年代風）' : '（ラッパ録音の頃）');
 try {
   const saved = JSON.parse(localStorage.getItem('harioto-3') || '{}');
   for (const k in settings) if (saved[k] >= 0 && saved[k] <= 100) settings[k] = +saved[k];
@@ -319,7 +321,7 @@ $('grooves').innerHTML = [72, 84, 95, 108, 119, 133, 146, 158, 171, 180].map((r,
 $('sliders').innerHTML = SLIDERS.map(([k, name, note]) => `<label><b>${name}</b><output id="o-${k}"></output><input type="range" id="s-${k}" min="0" max="100"><small>${note}</small></label>`).join('');
 $('presets').innerHTML = Object.keys(PRESETS).map(n => `<button data-p="${n}">${n}</button>`).join('');
 function sync() {
-  for (const [k] of SLIDERS) { $('s-' + k).value = settings[k]; $('o-' + k).textContent = settings[k]; }
+  for (const [k] of SLIDERS) { $('s-' + k).value = settings[k]; $('o-' + k).textContent = k === 'age' ? era(settings[k]) : settings[k]; }
   for (const b of $('presets').children) b.setAttribute('aria-pressed', Object.entries(PRESETS[b.dataset.p]).every(([k, v]) => settings[k] === v));
   try { localStorage.setItem('harioto-3', JSON.stringify(settings)); } catch {}
   apply();
