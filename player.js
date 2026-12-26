@@ -21,6 +21,13 @@ function fail(text) {
   $('origin').href = originUrl(); $('origin').hidden = false;
   tell();
 }
+function linked() { // 針音から指示が届いた＝つながった
+  if (state.error) return;
+  $('head').textContent = '針音とつながっています';
+  $('note').textContent = 'このタブは閉じずに置いておいてください。停止や曲の変更は針音でできます。';
+}
+if (opener) $('return').hidden = false;
+$('return').onclick = () => { if (!opener || opener.closed) return; opener.focus(); window.open('', 'harioto-main'); }; // 名前で呼ぶと、開いている針音のタブが前に出る
 function clearError() { state.error = ''; $('origin').hidden = true; }
 const script = (src, onload) => {
   const s = document.createElement('script');
@@ -95,6 +102,7 @@ function soundcloud() {
 
 bc.onmessage = ({ data }) => {
   if (!data || data.to !== now.id) return;
+  if (data.cmd !== 'load') linked();
   if (data.cmd === 'load') {
     const n = parse(data.hash);
     n.id = now.id;

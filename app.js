@@ -1,5 +1,6 @@
 {
 const $ = id => document.getElementById(id);
+window.name = 'harioto-main'; // 再生タブの「針音に戻る」がこのタブを見つけるための名前
 const PRESETS = {
   'すっきり': { warm: 35, dull: 22, wow: 24, room: 6, crackle: 0, hiss: 0, amp: 0 },
   '真空管の温かさ': { warm: 68, dull: 45, wow: 42, room: 16, crackle: 16, hiss: 14, amp: 0 },
@@ -62,11 +63,12 @@ let wasPlaying = false;
 function refresh() {
   const on = isPlaying(), [cur, dur] = remote ? [far.time, far.dur] : [audio.currentTime, audio.duration], known = isFinite(dur) && dur > 0;
   $('deck').classList.toggle('playing', on);
-  $('play').textContent = on ? '針を上げる' : '針を下ろす';
+  $('play').textContent = stream && !remote ? (on ? '音を消す' : '音を出す') : on ? '停止' : '再生'; // 普通のタブは音しか操作できない
   $('play').disabled = !stream && index < 0;
   $('next').hidden = stream ? !(remote && far.multi) : index >= queue.length - 1;
   $('eject').hidden = !stream;
   $('seekbox').hidden = !known || (stream ? !remote : index < 0);
+  $('back').hidden = $('fwd').hidden = $('seekbox').hidden;
   const p = (!stream || remote) && known ? Math.min(1, cur / dur) : 0;
   $('arm').style.transform = `rotate(${on ? 29.5 + p * 21 : 0}deg)`;
   $('time').textContent = mmss(cur) + ' / ' + mmss(dur);
@@ -92,7 +94,7 @@ async function playAt(i) {
   try { await audio.play(); return true; }
   catch (e) {
     if (e.name === 'AbortError' || queue[index] !== item) return true; // 別の曲に切り替えられた
-    if (e.name === 'NotAllowedError') { say('「針を下ろす」を押すと始まります。'); return true; }
+    if (e.name === 'NotAllowedError') { say('「再生」を押すと始まります。'); return true; }
     if (item.blob) say('このファイルは再生できませんでした。別の形式（MP3やWAVなど）で試してください。');
     return false;
   } finally { refresh(); }
@@ -156,6 +158,7 @@ $('linkform').onsubmit = async e => {
     ctl.set('s', remote);
     engine(); endBrake(); tabLevel(true);
     bc.postMessage({ to: remote, cmd: 'load', hash: ctl.toString() });
+    $('url').value = '';
     return say('');
   }
   if (!SITES.test(u.hostname)) { // まず音源ファイルへの直接リンクとして試す
@@ -181,7 +184,15 @@ $('linkform').onsubmit = async e => {
     ? (ctl ? 'あと2つの操作で流せます。つないだあとは、停止も再生もここでできます。' : 'このリンクの曲は、あと2つの操作で流せます。')
     : 'このブラウザでは、このリンクの曲を流せません。パソコンのChromeかEdgeで開くか、音楽ファイルを選んでください。';
   $('capture').hidden = false;
+  if (ctl && window.open($('open').href, 'harioto-player')) { // 再生タブはここで開いてしまい、残りをつなぐ操作だけにする
+    $('open').textContent = '再生タブを開き直す';
+    $('capnote').textContent = '再生タブを開きました。2 のボタンでつなぐと流れます。つなぐのは最初の1回だけです。';
+  }
 };
+$('url').addEventListener('paste', () => { if (stream && remote) setTimeout(() => $('linkform').requestSubmit()); });
+document.addEventListener('visibilitychange', () => { // 再生タブから戻ったら、Enter だけでつなげるようにする
+  if (!document.hidden && !$('capture').hidden && canShare) $('share').focus();
+});
 
 if (!canShare) {
   $('sharetab').disabled = true;
@@ -228,7 +239,7 @@ $('share').onclick = $('sharetab').onclick = async () => {
     far = { playing: false, time: 0, dur: 0, title: '', multi: false };
     if (!id) $('title').textContent = '共有中のタブの曲';
     setTab(true);
-    if (id) startRemote();
+    if (id) { $('url').value = ''; $('url').placeholder = '次の曲のリンクを貼ると、すぐ替わります'; startRemote(); }
   };
   video?.addEventListener('capturehandlechange', adopt);
   setTab(true);
@@ -266,6 +277,7 @@ function stopShare() {
   endBrake();
   const s = stream;
   if (remote) { send('pause'); remote = ''; }
+  $('url').placeholder = 'YouTubeやSoundCloudなどのURL';
   clearTimeout(playCheck);
   stream = null; tabOn = false;
   tabSource.disconnect();
@@ -310,6 +322,20 @@ $('seek').onchange = e => {
   if (remote && far.dur) { far.time = e.target.value / 1000 * far.dur; send('seek', far.time); refresh(); }
 };
 $('seek').oninput = e => { if (remote) dragging = true; else if (isFinite(audio.duration)) audio.currentTime = e.target.value / 1000 * audio.duration; };
+function skip(sec) {
+  if ($('seekbox').hidden) return;
+  if (remote) { far.time = Math.max(0, Math.min(far.dur, far.time + sec)); send('seek', far.time); }
+  else audio.currentTime = Math.max(0, Math.min(audio.duration, audio.currentTime + sec));
+  refresh();
+}
+$('back').onclick = () => skip(-10);
+$('fwd').onclick = () => skip(10);
+addEventListener('keydown', e => { // ボタンや入力欄を使っていないときだけ、スペースと左右キーで操作する
+  if (e.ctrlKey || e.altKey || e.metaKey || e.target.closest?.('input, button, a')) return;
+  if (e.key === ' ' && !$('play').disabled) { e.preventDefault(); if (!e.repeat) $('play').click(); }
+  else if (e.key === 'ArrowLeft') skip(-10);
+  else if (e.key === 'ArrowRight') skip(10);
+});
 $('ab').onclick = () => {
   const on = $('ab').getAttribute('aria-pressed') !== 'true';
   $('ab').setAttribute('aria-pressed', on);
