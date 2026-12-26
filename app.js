@@ -1,12 +1,14 @@
 {
 const $ = id => document.getElementById(id);
 const PRESETS = {
-  'すっきり': { warm: 35, dull: 22, wow: 24, room: 6, crackle: 0, hiss: 0 },
-  '真空管の温かさ': { warm: 68, dull: 45, wow: 42, room: 16, crackle: 16, hiss: 14 },
-  '古い喫茶店': { warm: 90, dull: 78, wow: 62, room: 45, crackle: 32, hiss: 28 }
+  'すっきり': { warm: 35, dull: 22, wow: 24, room: 6, crackle: 0, hiss: 0, amp: 0 },
+  '真空管の温かさ': { warm: 68, dull: 45, wow: 42, room: 16, crackle: 16, hiss: 14, amp: 0 },
+  '古い喫茶店': { warm: 90, dull: 78, wow: 62, room: 45, crackle: 32, hiss: 28, amp: 0 },
+  '安いプレーヤー': { warm: 45, dull: 35, wow: 48, room: 10, crackle: 16, hiss: 12, amp: 65 }
 };
 const SLIDERS = [
   ['warm', '真空管の温かみ', '低音がふくらみ、音に厚みと軽いひずみが出る'],
+  ['amp', '安いアンプ', '低音が抜け、小さなスピーカーが割れ気味に鳴る。0で切れる'],
   ['dull', '針のにじみ', '鋭い高音がにじんで、やわらかくなる'],
   ['wow', '回転の揺れ', '盤が1周するごとに音程が揺れる'],
   ['room', 'スピーカーの響き', '部屋でスピーカーを鳴らしているように聴こえる'],

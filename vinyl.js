@@ -51,6 +51,20 @@ function traceCurve(d) {
   for (let i = 0; i < n; i++) c[i] = Math.tanh(k * (i / (n - 1) * 2 - 1)) / k;
   return c;
 }
+// 安いアンプ：小さな音はざらつき（クロスオーバーひずみ）、大きな音はすぐ頭打ちになる。入力 ±4 まで
+function cheapCurve(a) {
+  const n = 16385, c = new Float32Array(n), dead = .035 * a, top = 4 * Math.pow(.09, a);
+  for (let i = 0; i < n; i++) {
+    let x = (i / (n - 1) * 2 - 1) * 4;
+    if (a > 0) {
+      x -= dead * Math.tanh(x / dead);
+      const lim = x < 0 ? top * (1 - .3 * a) : top;
+      x /= Math.pow(1 + Math.pow(Math.abs(x) / lim, 4), .25);
+    }
+    c[i] = x;
+  }
+  return c;
+}
 // 最後の安全弁。0.75 までは素通しで、そこから上をなだらかに抑える
 function ceilingCurve() {
   const n = 8193, c = new Float32Array(n);
@@ -136,7 +150,11 @@ function createVinyl(ctx) {
   const bottom = filter('lowshelf', 180), presence = filter('peaking', 3400, .7), air = filter('highshelf', 7500), tip = filter('peaking', 10500, 1.2, 2), lp = filter('lowpass', 15000);
   const makeup = gain(1), room = ctx.createConvolver(), direct = gain(1), roomGain = gain(0);
   room.buffer = roomBuffer(ctx);
-  chain(joined, bottom, presence, tip, air, lp, makeup, direct, wet);
+  // 安いアンプと小さなスピーカー：低音が出ず、中音が箱鳴りし、すぐ割れる
+  const thin = filter('highpass', 10), drive = gain(1), cheap = ctx.createWaveShaper(), thin2 = filter('highpass', 10);
+  const box = filter('peaking', 850, 1.4), honk = filter('peaking', 2300, 2), cone = filter('lowpass', 20000);
+  cheap.oversample = '4x';
+  chain(joined, bottom, presence, tip, air, lp, thin, drive, gain(.25), cheap, thin2, box, honk, cone, makeup, direct, wet);
   chain(makeup, filter('highpass', 170), room, roomGain, wet);
   const ceiling = ctx.createWaveShaper(); ceiling.curve = ceilingCurve();
   chain(wet, gain(.25), ceiling, out);
@@ -152,12 +170,12 @@ function createVinyl(ctx) {
   chain(surface, wet);
 
   const to = (param, v, t = .04) => param.setTargetAtTime(v, ctx.currentTime, t);
-  let lastWarm = -1, lastDull = -1;
+  let lastWarm = -1, lastDull = -1, lastAmp = -1;
 
   return {
     input, output: out,
     // 値はすべて 0〜100
-    set({ crackle, hiss: h, wow: w, dull, warm, room: r }) {
+    set({ crackle, hiss: h, wow: w, dull, warm, room: r, amp = 0 }) {
       const c = crackle / 100, n = h / 100, x = Math.pow(w / 100, 1.5), d = dull / 100, m = warm / 100, a = r / 100;
       to(ticks.gain, Math.pow(c, 1.3) * 1.5);
       to(pops.gain, Math.pow(c, 2.4) * 1.2);
@@ -170,7 +188,13 @@ function createVinyl(ctx) {
       to(lp.frequency, 19000 * Math.pow(.33, d));
       to(hp.frequency, 28 + 130 * Math.pow(d, 6));
       to(roomGain.gain, a * 1.1); to(direct.gain, 1 - a * .35);
-      to(makeup.gain, 1);
+      const p = amp / 100;
+      to(thin.frequency, 10 * Math.pow(32, p ** .35)); to(thin2.frequency, 10 * Math.pow(26, p ** .35));
+      to(drive.gain, 1 + p * 3);
+      to(box.gain, p * 7); to(honk.gain, p * 6); to(cone.frequency, 20000 * Math.pow(.19, p ** .7));
+      to(sideOut.gain, .68 * (1 - p)); // 小さなスピーカー1つに近づく
+      to(makeup.gain, Math.pow(10, -(p ** .5) * 5.5 / 20)); // ほかの設定と音量をそろえる
+      if (p !== lastAmp) { cheap.curve = cheapCurve(p); lastAmp = p; }
       if (m !== lastWarm) { tube.curve = tubeCurve(m); lastWarm = m; }
       if (d !== lastDull) { trace.curve = traceCurve(d); lastDull = d; }
     },
