@@ -57,7 +57,7 @@ function cheapCurve(a) {
   for (let i = 0; i < n; i++) {
     let x = (i / (n - 1) * 2 - 1) * 4;
     if (a > 0) {
-      x -= dead * Math.tanh(x / dead);
+      x -= .65 * dead * Math.tanh(x / dead);
       const lim = x < 0 ? top * (1 - .3 * a) : top;
       x /= Math.pow(1 + Math.pow(Math.abs(x) / lim, 4), .25);
     }
@@ -94,6 +94,29 @@ function roomBuffer(ctx) {
   return b;
 }
 
+// 不規則なゆらぎ。lo〜hi Hz の成分をばらばらに重ね、±1 に収める（継ぎ目なくループする）
+function wanderBuffer(ctx, seconds, lo, hi) {
+  const sr = ctx.sampleRate, b = ctx.createBuffer(1, Math.round(sr * seconds), sr), d = b.getChannelData(0);
+  const step = 64, m = Math.ceil(d.length / step) + 1, y = new Float32Array(m);
+  for (let k = 0; k < 14; k++) {
+    const f = Math.max(1, Math.round(seconds * lo * Math.pow(hi / lo, Math.random()))) / seconds;
+    const a = .4 + Math.random(), ph = Math.random() * 6.283;
+    for (let i = 0; i < m; i++) y[i] += a * Math.sin(2 * Math.PI * f * i * step / sr + ph);
+  }
+  const peak = y.reduce((p, v) => Math.max(p, Math.abs(v)), 0);
+  for (let i = 0; i < d.length; i++) { const j = i / step | 0, t = i / step - j; d[i] = (y[j] * (1 - t) + y[j + 1] * t) / peak; }
+  return b;
+}
+// 箱の鳴り。なめらかな EQ ではなく、いくつもの共鳴が少し遅れて響く
+function cabinetBuffer(ctx) {
+  const sr = ctx.sampleRate, n = Math.round(sr * .09), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
+  for (const [f, ms, g] of [[187, 14, .5], [342, 11, -.55], [611, 8, .6], [934, 6, .7], [1370, 3.6, -.5], [1985, 2.6, .55], [2840, 1.8, -.45], [4100, 1.1, .35]]) {
+    const tau = ms / 1000, a = 2 * g / (tau * sr);
+    for (let i = 0; i < n; i++) d[i] += a * Math.exp(-i / sr / tau) * Math.sin(2 * Math.PI * f * i / sr);
+  }
+  return b;
+}
+
 function createVinyl(ctx) {
   const gain = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
   const filter = (type, f, q = -3.01, g = 0) => {
@@ -116,11 +139,14 @@ function createVinyl(ctx) {
   const wobble = ctx.createDelay(.05);
   wobble.delayTime.value = .012;
   const lfo = f => { const o = ctx.createOscillator(), g = gain(0); o.frequency.value = f; chain(o, g).connect(wobble.delayTime); o.start(); return g; };
-  const wow = lfo(1 / REV), drift = lfo(.13), flutter = lfo(6.3), warp = lfo(2 / REV);
+  const wow = lfo(1 / REV), drift = gain(0), flutter = gain(0), warp = lfo(2 / REV);
+
+  chain(loop(wanderBuffer(ctx, 41, .06, .8)), drift).connect(wobble.delayTime);
+  chain(loop(wanderBuffer(ctx, 13, 3.5, 13)), flutter).connect(wobble.delayTime);
 
   // 左右の広がりを少し狭め、低音はモノラルに寄せる（実際のカッティングと同じ）
   const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
-  const mid = gain(.5), side = gain(.5), inv = gain(-1), sideLow = filter('highpass', 150), sideOut = gain(.68), sideHigh = filter('highshelf', 7000, 0, -4), neg = gain(-1);
+  const mid = gain(.5), side = gain(.5), inv = gain(-1), sideLow = filter('highpass', 150), sideOut = gain(.68), sideHigh = filter('highshelf', 7000, 0, -4), neg = gain(-.93), midR = gain(.96); // 左右の感度はわずかに違う
   // 回転を止めたとき、音程が落ちながら止まる
   const spin = ctx.createDelay(1), hush = gain(1);
   spin.delayTime.value = 0;
@@ -128,7 +154,7 @@ function createVinyl(ctx) {
   split.connect(mid, 0); split.connect(mid, 1);
   split.connect(side, 0); split.connect(inv, 1); inv.connect(side);
   chain(side, sideLow, sideHigh, sideOut);
-  mid.connect(merge, 0, 0); mid.connect(merge, 0, 1);
+  mid.connect(merge, 0, 0); chain(mid, midR).connect(merge, 0, 1);
   sideOut.connect(merge, 0, 0); chain(sideOut, neg).connect(merge, 0, 1);
 
   // アンプ：音量差をなだらかにまとめ、低音を持ち上げてから真空管に通す
@@ -137,14 +163,15 @@ function createVinyl(ctx) {
   const low = filter('lowshelf', 140), body = filter('peaking', 330, .7);
   const tube = ctx.createWaveShaper(); tube.oversample = '4x';
   const hp = filter('highpass', 28);
-  chain(merge, glue, low, body, gain(.5), tube, hp);
+  const pickup = gain(1); // 針先。ここから先は曲も雑音も同じ道を通る
+  chain(pickup, glue, low, body, gain(.5), tube, hp);
 
   // 溝と針：レコードは高音を強めて刻み、再生時に同じだけ戻す。
   // 強めた状態で針の追従限界を通すので、鋭い高音だけがにじみ、静かな高音は残る
   const cut = filter('highshelf', 2100, 0, 13), play = filter('highshelf', 2100, 0, -13);
   const trace = ctx.createWaveShaper(); trace.oversample = '4x';
-  const joined = play;
-  chain(hp, cut, gain(.25), trace, gain(4), play);
+  const traceIn = gain(.25), traceOut = gain(4);
+  chain(merge, cut, traceIn, trace, traceOut, play, pickup);
 
   // スピーカー：耳に刺さる帯域を引っ込め、上を自然に落とす
   const bottom = filter('lowshelf', 180), presence = filter('peaking', 3400, .7), air = filter('highshelf', 7500), tip = filter('peaking', 10500, 1.2, 2), lp = filter('lowpass', 15000);
@@ -154,8 +181,11 @@ function createVinyl(ctx) {
   const thin = filter('highpass', 10), drive = gain(1), cheap = ctx.createWaveShaper(), thin2 = filter('highpass', 10);
   const box = filter('peaking', 850, 1.4), honk = filter('peaking', 2300, 2), cone = filter('lowpass', 20000);
   cheap.oversample = '4x';
-  chain(joined, bottom, presence, tip, air, lp, thin, drive, gain(.25), cheap, thin2, box, honk, cone, makeup, direct, wet);
+  chain(hp, bottom, presence, tip, air, lp, thin, drive, gain(.25), cheap, thin2, box, honk, cone, makeup, direct, wet);
   chain(makeup, filter('highpass', 170), room, roomGain, wet);
+  const cabinet = ctx.createConvolver(), cabinetGain = gain(0);
+  cabinet.normalize = false; cabinet.buffer = cabinetBuffer(ctx);
+  chain(cone, cabinet, cabinetGain, makeup);
   const ceiling = ctx.createWaveShaper(); ceiling.curve = ceilingCurve();
   chain(wet, gain(.25), ceiling, out);
   chain(input, dry, out);
@@ -165,9 +195,12 @@ function createVinyl(ctx) {
   const ticks = gain(0), pops = gain(0), hiss = gain(0), rumble = gain(0);
   chain(loop(crackleBuffer(ctx)), ticks, surface);
   chain(loop(popBuffer(ctx)), pops, surface);
-  chain(loop(noiseBuffer(ctx, 7.3)), filter('highpass', 400), filter('lowpass', 6500), hiss, surface);
+  chain(loop(noiseBuffer(ctx, 7.3)), filter('highpass', 400), filter('lowpass', 6500), hiss);
+  const swish = gain(1), swishDepth = gain(.3); // ざらつきは盤の回転に合わせて強弱がつく
+  chain(hiss, swish, surface);
+  chain(loop(wanderBuffer(ctx, REV, 1 / REV, 4 / REV)), swishDepth).connect(swish.gain);
   chain(loop(noiseBuffer(ctx, 9.1)), filter('lowpass', 48), rumble, surface);
-  chain(surface, wet);
+  chain(surface, pickup);
 
   const to = (param, v, t = .04) => param.setTargetAtTime(v, ctx.currentTime, t);
   let lastWarm = -1, lastDull = -1, lastAmp = -1;
@@ -181,7 +214,7 @@ function createVinyl(ctx) {
       to(pops.gain, Math.pow(c, 2.4) * 1.2);
       to(hiss.gain, Math.pow(n, 1.5) * .035);
       to(rumble.gain, Math.pow(n, 1.5) * .35);
-      to(wow.gain, x * .0045); to(warp.gain, x * .0007); to(drift.gain, x * .0045); to(flutter.gain, x * .00008);
+      to(wow.gain, x * .0035); to(warp.gain, x * .0007); to(drift.gain, x * .003); to(flutter.gain, x * .00012);
       to(glue.threshold, -8 - m * 20); to(glue.ratio, 1.2 + m * 2.4);
       to(low.gain, m * 6); to(body.gain, m * 3);
       to(bottom.gain, m * 4); to(presence.gain, -d * 4); to(air.gain, -d * 7);
@@ -189,15 +222,18 @@ function createVinyl(ctx) {
       to(hp.frequency, 28 + 130 * Math.pow(d, 6));
       to(roomGain.gain, a * 1.1); to(direct.gain, 1 - a * .35);
       const p = amp / 100;
+      to(cabinetGain.gain, .15 * m + .3 * a + 1.1 * p);
       to(thin.frequency, 10 * Math.pow(32, p ** .35)); to(thin2.frequency, 10 * Math.pow(26, p ** .35));
       to(drive.gain, 1 + p * 3);
-      to(box.gain, p * 7); to(honk.gain, p * 6); to(cone.frequency, 20000 * Math.pow(.19, p ** .7));
+      to(box.gain, p * 4); to(honk.gain, p * 3.5); to(cone.frequency, 20000 * Math.pow(.19, p ** .7));
       to(sideOut.gain, .68 * (1 - p)); // 小さなスピーカー1つに近づく
       to(makeup.gain, Math.pow(10, -(p ** .5) * 5.5 / 20)); // ほかの設定と音量をそろえる
       if (p !== lastAmp) { cheap.curve = cheapCurve(p); lastAmp = p; }
       if (m !== lastWarm) { tube.curve = tubeCurve(m); lastWarm = m; }
       if (d !== lastDull) { trace.curve = traceCurve(d); lastDull = d; }
     },
+    // 盤の内側ほど溝の速度が落ち、高音がにじみやすくなる（0 = 外周、1 = 内周）
+    progress(p) { to(traceIn.gain, .25 * (.8 + p * .7), .5); to(traceOut.gain, 4 / (.8 + p * .7), .5); },
     needle(down) { to(surface.gain, down ? 1 : 0, down ? .02 : .05); },
     bypass(on) { to(wet.gain, on ? 0 : 1, .015); to(dry.gain, on ? 1 : 0, .015); },
     brake(seconds) { // 遅れを少しずつ増やすと、再生速度が 1 から 0 へ落ちるのと同じ音になる
@@ -218,7 +254,7 @@ function createVinyl(ctx) {
       const o = ctx.createOscillator(), g = gain(0), t = ctx.currentTime;
       o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(38, t + .12);
       g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.3, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + .22);
-      chain(o, g, wet); o.start(t); o.stop(t + .25);
+      chain(o, g, pickup); o.start(t); o.stop(t + .25);
     }
   };
 }

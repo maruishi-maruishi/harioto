@@ -65,6 +65,7 @@ function refresh() {
   $('arm').style.transform = `rotate(${on ? 29.5 + p * 21 : 0}deg)`;
   $('time').textContent = mmss(audio.currentTime) + ' / ' + mmss(audio.duration);
   if (document.activeElement !== $('seek') || on) $('seek').value = p * 1000;
+  if (ctx) vinyl.progress(stream ? .4 : p);
   if (ctx && on !== wasPlaying) { vinyl.needle(on); if (on) vinyl.thunk(); }
   wasPlaying = on;
 }
