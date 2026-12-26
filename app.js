@@ -12,8 +12,8 @@ const SLIDERS = [
   ['dull', '針のにじみ', '鋭い高音がにじんで、やわらかくなる'],
   ['wow', '回転の揺れ', '盤が1周するごとに音程が揺れる'],
   ['room', 'スピーカーの響き', '部屋でスピーカーを鳴らしているように聴こえる'],
-  ['crackle', 'パチパチ', 'ほこりや傷の音。0で消える'],
-  ['hiss', '盤のざらつき', 'サーッという音。0で消える'],
+  ['crackle', 'パチパチ', '小さく続く音と、たまに拾うほこりの音。0で消える'],
+  ['hiss', '盤のざらつき', '強弱のあるサーッという音。0で消える'],
   ['volume', '音量', '']
 ];
 const settings = { ...PRESETS['真空管の温かさ'], volume: 80 };
@@ -24,6 +24,10 @@ try {
 
 let ctx, vinyl, volume, tabGain, stream, tabSource, linkUrl = '', tabOn = false;
 let queue = [], index = -1, objectUrl = '';
+// 再生タブ（player.html）との連絡。remote は今つないでいる再生タブの番号
+const myId = crypto.randomUUID(), bc = new BroadcastChannel('harioto');
+let remote = '', far = { playing: false, time: 0, dur: 0, title: '', multi: false }, holdUntil = 0, dragging = false;
+const send = (cmd, value) => bc.postMessage({ to: remote, cmd, value });
 const audio = new Audio();
 audio.crossOrigin = 'anonymous'; // 許可のない音源は無音にならず、エラーとして検出できる
 
@@ -51,21 +55,21 @@ function apply() {
 const say = t => { $('msg').textContent = t; };
 const mmss = s => isFinite(s) ? Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0') : '--:--';
 let brakeTimer = 0;
-const isPlaying = () => brakeTimer ? false : stream ? tabOn : index >= 0 && !audio.paused && !audio.error;
+const isPlaying = () => brakeTimer ? false : stream ? (remote ? far.playing : tabOn) : index >= 0 && !audio.paused && !audio.error;
 let wasPlaying = false;
 function refresh() {
-  const on = isPlaying(), known = isFinite(audio.duration) && audio.duration > 0;
+  const on = isPlaying(), [cur, dur] = remote ? [far.time, far.dur] : [audio.currentTime, audio.duration], known = isFinite(dur) && dur > 0;
   $('deck').classList.toggle('playing', on);
   $('play').textContent = on ? '針を上げる' : '針を下ろす';
   $('play').disabled = !stream && index < 0;
-  $('next').hidden = !!stream || index >= queue.length - 1;
+  $('next').hidden = stream ? !(remote && far.multi) : index >= queue.length - 1;
   $('eject').hidden = !stream;
-  $('seekbox').hidden = !!stream || index < 0 || !known;
-  const p = !stream && known ? audio.currentTime / audio.duration : 0;
+  $('seekbox').hidden = !known || (stream ? !remote : index < 0);
+  const p = (!stream || remote) && known ? Math.min(1, cur / dur) : 0;
   $('arm').style.transform = `rotate(${on ? 29.5 + p * 21 : 0}deg)`;
-  $('time').textContent = mmss(audio.currentTime) + ' / ' + mmss(audio.duration);
-  if (document.activeElement !== $('seek') || on) $('seek').value = p * 1000;
-  if (ctx) vinyl.progress(stream ? .4 : p);
+  $('time').textContent = mmss(cur) + ' / ' + mmss(dur);
+  if (!dragging && (document.activeElement !== $('seek') || on)) $('seek').value = p * 1000;
+  if (ctx) vinyl.progress(stream && !remote ? .4 : p);
   if (ctx && on !== wasPlaying) { vinyl.needle(on); if (on) vinyl.thunk(); }
   wasPlaying = on;
 }
@@ -118,6 +122,24 @@ $('demo').onclick = async () => {
 
 // ---- リンク ----
 const SITES = /(^|\.)(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|music\.apple\.com|nicovideo\.jp|nico\.ms|bandcamp\.com|music\.amazon\.(co\.jp|com)|line\.me|awa\.fm|tidal\.com|deezer\.com|mixcloud\.com|vimeo\.com|bilibili\.com|tiktok\.com)$/;
+// 公式の操作の仕組みがあるサイトなら、再生タブに渡す指定を返す
+function controllable(u) {
+  const host = u.hostname.replace(/^(www|m|music)\./, ''), path = u.pathname.split('/').filter(Boolean), q = new URLSearchParams();
+  if (host === 'youtube.com' || host === 'youtu.be') {
+    const v = host === 'youtu.be' ? path[0] : ['shorts', 'live', 'embed'].includes(path[0]) ? path[1] : u.searchParams.get('v');
+    const list = u.searchParams.get('list') || '';
+    if (/^[\w-]{11}$/.test(v || '')) q.set('v', v);
+    if (/^(PL|OLAK5uy_|UU|FL)[\w-]{8,60}$/.test(list)) q.set('list', list); // 自動ミックスや非公開のリストは渡せない
+    const t = /^(\d{1,6})s?$/.exec(u.searchParams.get('t') || '');
+    if (t) q.set('start', t[1]);
+    return q.has('v') || q.has('list') ? q : null;
+  }
+  if (host === 'soundcloud.com' && path.length > 1 && !['you', 'discover', 'search', 'charts'].includes(path[0])) {
+    q.set('sc', 'https://soundcloud.com/' + path.join('/'));
+    return q;
+  }
+  return null;
+}
 const canShare = !!(navigator.mediaDevices?.getDisplayMedia && navigator.mediaDevices.getSupportedConstraints().suppressLocalAudioPlayback);
 $('linkform').onsubmit = async e => {
   e.preventDefault();
@@ -127,6 +149,13 @@ $('linkform').onsubmit = async e => {
   if (!u || !/^https?:$/.test(u.protocol) || !u.hostname.includes('.')) return say('曲のリンク（https://…）を入れてください。');
   linkUrl = u.href;
   $('capture').hidden = true;
+  const ctl = canShare && controllable(u);
+  if (ctl && stream && remote) { // もう再生タブとつながっているので、曲だけ替える
+    ctl.set('s', remote);
+    engine(); endBrake(); tabLevel(true);
+    bc.postMessage({ to: remote, cmd: 'load', hash: ctl.toString() });
+    return say('');
+  }
   if (!SITES.test(u.hostname)) { // まず音源ファイルへの直接リンクとして試す
     let name = u.pathname.split('/').pop() || u.hostname;
     try { name = decodeURIComponent(name); } catch {}
@@ -137,10 +166,17 @@ $('linkform').onsubmit = async e => {
     $('title').textContent = 'まだ何も載っていません';
     refresh();
   }
-  $('open').href = linkUrl;
+  if (ctl) ctl.set('s', myId);
+  $('open').href = ctl ? 'player.html#' + ctl : linkUrl;
+  $('open').target = ctl ? 'harioto-player' : '_blank';
+  $('open').rel = ctl ? '' : 'noopener noreferrer';
+  $('open').textContent = ctl ? '再生タブを開く' : '曲のページを別タブで開く';
+  $('sharehint').textContent = ctl
+    ? '出てくる画面で「針音の再生タブ」を選び、「タブの音声も共有」をオンにします。'
+    : '出てくる画面で曲のタブを選び、「タブの音声も共有」をオンにします。';
   $('capsteps').hidden = !canShare;
   $('capnote').textContent = canShare
-    ? 'このリンクの曲は、あと2つの操作で流せます。'
+    ? (ctl ? 'あと2つの操作で流せます。つないだあとは、停止も再生もここでできます。' : 'このリンクの曲は、あと2つの操作で流せます。')
     : 'このブラウザでは、このリンクの曲を流せません。パソコンのChromeかEdgeで開くか、音楽ファイルを選んでください。';
   $('capture').hidden = false;
 };
@@ -180,20 +216,55 @@ $('share').onclick = $('sharetab').onclick = async () => {
   s.getTracks().forEach(t => t.addEventListener('ended', () => { if (stream === s) { stopShare(); say('タブの共有が終わりました。'); } }));
   $('title').textContent = '共有中のタブの曲';
   $('capture').hidden = true;
+  // 共有されたのが再生タブかどうかは、タブが名乗る番号で見分ける
+  const video = s.getVideoTracks()[0], adopt = () => {
+    if (stream !== s) return;
+    const id = video?.getCaptureHandle?.()?.handle || '';
+    if (id === remote) return;
+    endBrake();
+    remote = id;
+    far = { playing: false, time: 0, dur: 0, title: '', multi: false };
+    if (!id) $('title').textContent = '共有中のタブの曲';
+    setTab(true);
+    if (id) startRemote();
+  };
+  video?.addEventListener('capturehandlechange', adopt);
   setTab(true);
+  adopt();
+  if (remote) return say('');
   say(track.getSettings().suppressLocalAudioPlayback === false
     ? '元のタブの音も一緒に聞こえる場合があります。ブラウザを最新版にしてください。'
     : '曲が止まっていたら、元のタブで再生してください。早送りや曲の変更も元のタブでできます。');
 };
+const tabLevel = on => tabGain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, .03);
+let playCheck = 0;
+function startRemote() {
+  tabLevel(true); send('play');
+  clearTimeout(playCheck);
+  playCheck = setTimeout(() => { if (remote && !far.playing && !brakeTimer && !far.error) say('曲が始まらないときは、「針音の再生タブ」で再生ボタンを一度押してください。'); }, 4000);
+}
+bc.onmessage = ({ data }) => {
+  if (!data?.state || !stream || !remote || data.from !== remote) return;
+  const s = data.state, was = far.playing, num = v => Number.isFinite(v) ? v : 0;
+  // 操作した直後は、行き違いの古い知らせで表示が戻らないようにする
+  const playing = performance.now() < holdUntil ? was : !!s.playing;
+  far = { playing, time: num(s.time), dur: num(s.dur), title: String(s.title || ''), multi: !!s.multi, error: String(s.error || '') };
+  if (playing && !was) { if (!brakeTimer) tabLevel(true); say(''); }
+  $('title').textContent = far.title || '共有中のタブの曲';
+  if (far.error) say(far.error + '「針音の再生タブ」にあるボタンから元のページを開くと、つないだまま流せます。');
+  refresh();
+};
 function setTab(on) {
   tabOn = on;
-  tabGain.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, .03);
+  tabLevel(on);
   refresh();
 }
 function stopShare() {
   if (!stream) return;
   endBrake();
   const s = stream;
+  if (remote) { send('pause'); remote = ''; }
+  clearTimeout(playCheck);
   stream = null; tabOn = false;
   tabSource.disconnect();
   s.getTracks().forEach(t => t.stop());
@@ -217,7 +288,13 @@ function brake(stop) { // 音程を落としながら止め、止まりきって
 }
 $('play').onclick = () => {
   engine();
-  if (stream) {
+  if (remote) {
+    const go = () => { far.playing = true; holdUntil = performance.now() + 1500; startRemote(); refresh(); };
+    say('');
+    if (brakeTimer) { endBrake(); go(); }
+    else if (far.playing) brake(() => { send('pause'); tabLevel(false); far.playing = false; holdUntil = performance.now() + 1000; });
+    else go();
+  } else if (stream) {
     if (brakeTimer) { endBrake(); setTab(true); return say(''); }
     if (tabOn) brake(() => setTab(false)); else setTab(true);
     say(isPlaying() ? '' : '音だけ止めています。曲は元のタブで進んでいます。');
@@ -225,8 +302,12 @@ $('play').onclick = () => {
   else if (audio.paused) { say(''); audio.play().catch(() => say('再生できませんでした。')); }
   else brake(() => { audio.pause(); if (audio.currentTime > BRAKE / 2) audio.currentTime -= BRAKE / 2; });
 };
-$('next').onclick = () => playAt(index + 1);
-$('seek').oninput = e => { if (isFinite(audio.duration)) audio.currentTime = e.target.value / 1000 * audio.duration; };
+$('next').onclick = () => remote ? send('next') : playAt(index + 1);
+$('seek').onchange = e => {
+  dragging = false;
+  if (remote && far.dur) { far.time = e.target.value / 1000 * far.dur; send('seek', far.time); refresh(); }
+};
+$('seek').oninput = e => { if (remote) dragging = true; else if (isFinite(audio.duration)) audio.currentTime = e.target.value / 1000 * audio.duration; };
 $('ab').onclick = () => {
   const on = $('ab').getAttribute('aria-pressed') !== 'true';
   $('ab').setAttribute('aria-pressed', on);

@@ -23,18 +23,25 @@ function addClick(buf, t, amp, ms, pan) {
   }
 }
 
-function crackleBuffer(ctx) { // 細かいチリチリ
-  const len = REV * 11, b = ctx.createBuffer(2, Math.round(ctx.sampleRate * len), ctx.sampleRate);
-  for (let i = 0; i < len * 26; i++)
-    addClick(b, Math.random() * len, Math.min(.3, .025 * Math.pow(Math.random() + .001, -.55)), .06 + Math.random() * .25, Math.random() * 1.6 - .8);
+const NOISE_RATE = 24000; // クリック音に十分な細かさ。長いループでもメモリを食わない
+function crackleBuffer(ctx) { // ずっと続く、ごく小さなチリ…チリ…
+  const len = 29, b = ctx.createBuffer(2, NOISE_RATE * len, NOISE_RATE);
+  for (let t = 0; t < len; t += -Math.log(1 - Math.random()) / 5) // 間隔はばらばらで、平均すると1秒に5回
+    addClick(b, t, Math.min(.12, .018 * Math.pow(Math.random() + .001, -.5)), .06 + Math.random() * .2, Math.random() * 1.6 - .8);
   return b;
 }
 
-function popBuffer(ctx) { // 大きめのプチッ。傷は1周ごとに同じ位置で鳴る
-  const len = REV * 17, b = ctx.createBuffer(2, Math.round(ctx.sampleRate * len), ctx.sampleRate);
-  for (let i = 0; i < len * .9; i++)
-    addClick(b, Math.random() * len, .15 + Math.random() * .35, .3 + Math.random() * .9, Math.random() - .5);
-  for (let r = 4; r < 10; r++) addClick(b, r * REV + .62, .3 - Math.abs(r - 6.5) * .05, .8, -.3);
+function dustBuffer(ctx, len) { // たまに拾うほこり。何もない時間のほうが長い
+  const b = ctx.createBuffer(2, NOISE_RATE * len, NOISE_RATE), rnd = (a, c) => a + Math.random() * (c - a);
+  for (let t = rnd(1, 6); t < len - 1; t += 1 - Math.log(1 - Math.random()) * 11) {
+    const kind = Math.random(), pan = rnd(-.6, .6), amp = Math.min(.6, .12 * Math.pow(Math.random() + .02, -.45));
+    if (kind < .5) addClick(b, t, amp, rnd(.2, .9), pan); // 1粒だけ
+    else if (kind < .85) { // ほこりの固まり
+      const n = Math.round(rnd(4, 16)), w = rnd(.08, .5);
+      for (let i = 0; i < n; i++) addClick(b, t + Math.random() * w, amp * rnd(.1, .7), rnd(.08, .5), pan + rnd(-.3, .3));
+    } else for (let r = 0, n = Math.round(rnd(2, 4)); r < n; r++) // 溝に残って、数周だけ同じ場所で鳴る
+      addClick(b, t + r * REV + rnd(-.004, .004), amp * Math.pow(.6, r), rnd(.2, .7), pan);
+  }
   return b;
 }
 
@@ -194,11 +201,14 @@ function createVinyl(ctx) {
   const surface = gain(0);
   const ticks = gain(0), pops = gain(0), hiss = gain(0), rumble = gain(0);
   chain(loop(crackleBuffer(ctx)), ticks, surface);
-  chain(loop(popBuffer(ctx)), pops, surface);
+  // 長さの違うループを重ねるので、同じ並びはほとんど繰り返さない
+  chain(loop(dustBuffer(ctx, 61)), pops, surface);
+  chain(loop(dustBuffer(ctx, 47)), pops);
   chain(loop(noiseBuffer(ctx, 7.3)), filter('highpass', 400), filter('lowpass', 6500), hiss);
-  const swish = gain(1), swishDepth = gain(.3); // ざらつきは盤の回転に合わせて強弱がつく
+  const swish = gain(1), swishDepth = gain(.15); // ざらつきは回転と盤の汚れで強弱がつく
   chain(hiss, swish, surface);
   chain(loop(wanderBuffer(ctx, REV, 1 / REV, 4 / REV)), swishDepth).connect(swish.gain);
+  chain(loop(wanderBuffer(ctx, 53, .05, .7)), gain(.85)).connect(swish.gain);
   chain(loop(noiseBuffer(ctx, 9.1)), filter('lowpass', 48), rumble, surface);
   chain(surface, pickup);
 
@@ -211,8 +221,8 @@ function createVinyl(ctx) {
     set({ crackle, hiss: h, wow: w, dull, warm, room: r, amp = 0 }) {
       const c = crackle / 100, n = h / 100, x = Math.pow(w / 100, 1.5), d = dull / 100, m = warm / 100, a = r / 100;
       to(ticks.gain, Math.pow(c, 1.3) * 1.5);
-      to(pops.gain, Math.pow(c, 2.4) * 1.2);
-      to(hiss.gain, Math.pow(n, 1.5) * .035);
+      to(pops.gain, Math.pow(c, 1.2) * 2);
+      to(hiss.gain, Math.pow(n, 1.5) * .028);
       to(rumble.gain, Math.pow(n, 1.5) * .35);
       to(wow.gain, x * .0035); to(warp.gain, x * .0007); to(drift.gain, x * .003); to(flutter.gain, x * .00012);
       to(glue.threshold, -8 - m * 20); to(glue.ratio, 1.2 + m * 2.4);
